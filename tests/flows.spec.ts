@@ -1,0 +1,95 @@
+﻿import { expect, test } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+
+test('desktop user flow with upload, analysis, mobile navigation and a PDF', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setViewportSize({ width: 1440, height: 950 });
+  const configuration = await page.request.get('/api/config');
+  expect(await configuration.json()).toMatchObject({ demo: true });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'A clearer view of your retinal image.' })).toBeVisible();
+  await page.screenshot({ path: info.outputPath('landing-desktop.png'), fullPage: true });
+  await page.getByRole('link', { name: 'Start Screening' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Test Member');
+  await page.getByLabel('Email').fill(randomUUID() + '@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-password-123');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('heading', { name: 'Welcome, Test Member' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No screenings yet' })).toBeVisible();
+  await page.getByRole('link', { name: 'Upload Fundus Image' }).first().click();
+  await page.locator('input[type=file]').setInputFiles('public/fundus.png');
+  await expect(page.getByAltText('Selected fundus image preview')).toBeVisible();
+  await page.getByRole('combobox', { name: 'Eye', exact: true }).selectOption('left');
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Run quality check' }).click();
+  await expect(page.getByRole('heading', { name: 'Screening overview' })).toBeVisible();
+  await expect(page.getByText('Model unavailable', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'DINOv2 Result' }).click();
+  await expect(page.getByText('No DINOv2 result was saved for this screening.')).toBeVisible();
+  await page.getByRole('button', { name: 'CNN Result' }).click();
+  await expect(page.getByText('No trained disease model is configured.', { exact: false })).toBeVisible();
+  await page.getByRole('link', { name: 'Detailed analysis' }).click();
+  await expect(page.getByAltText('Original uploaded fundus image')).toBeVisible();
+  await page.getByRole('button', { name: 'Grad-CAM' }).click();
+  await expect(page.getByText('Grad-CAM heatmap unavailable.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Lesion analysis' }).click();
+  await expect(page.getByText('Lesion analysis unavailable.')).toBeVisible();
+  await page.getByRole('link', { name: 'Preview report' }).click();
+  await expect(page.getByRole('heading', { name: 'Report preview' })).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'Download PDF' }).click()]);
+  expect((await readFile((await download.path())!)).subarray(0, 5).toString()).toBe('%PDF-');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('link', { name: 'Dashboard', exact: true })).toBeHidden();
+  await page.getByRole('button', { name: 'Menu' }).click();
+  await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
+  await expect(page.getByText('Model unavailable', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Open demo case' }).click();
+  await expect(page.getByText('Grade 2 · Moderate non-proliferative DR')).toBeVisible();
+  await expect(page.getByText('DEMO — NOT A CLINICAL REPORT.', { exact: false })).toBeVisible();
+  await page.getByRole('link', { name: 'Detailed analysis' }).click();
+  await expect(page.getByText('79%', { exact: true }).first()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: info.outputPath('analysis-mobile.png'), fullPage: true });
+  expect(errors).toEqual([]);
+});
+
+test('technical admin searches, edits a role, and saves upload settings', async ({ page, request }) => {
+  const target = randomUUID() + '@example.test';
+  const registered = await request.post('/api/auth/register', { data: { name: 'Role test account', email: target, password: 'test-password-123' } });
+  expect(registered.status()).toBe(201);
+  await page.goto('/login');
+  await page.getByLabel('Email').fill('admin@example.test');
+  await page.getByLabel('Password', { exact: true }).fill(process.env.RETINACARE_TEST_PASSWORD!);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Admin dashboard' })).toBeVisible();
+  const nav = page.getByRole('navigation', { name: 'Workspace navigation' });
+  await nav.getByRole('link', { name: 'Role management' }).click();
+  await page.getByRole('searchbox', { name: 'Search accounts' }).fill(target);
+  await page.getByRole('link', { name: 'Manage role' }).click();
+  await page.getByRole('combobox', { name: 'Role', exact: true }).selectOption('admin');
+  await page.getByRole('button', { name: 'Save account' }).click();
+  await expect(page.getByText('Account saved.')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Role', exact: true })).toHaveValue('admin');
+  expect((await request.get('/api/me')).status()).toBe(401);
+  for (const title of ['User management', 'Screening management', 'Feedback management', 'Model comparison', 'System settings']) {
+    await nav.getByRole('link', { name: title }).click();
+    await expect(page.getByRole('heading', { name: title })).toBeVisible();
+    if (title === 'Model comparison') await expect(page.getByText('EfficientNet', { exact: true })).toBeVisible();
+  }
+  const uploads = page.getByRole('checkbox', { name: 'Allow new image uploads' });
+  await uploads.uncheck();
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByText('Settings saved.')).toBeVisible();
+  await page.reload();
+  await expect(uploads).not.toBeChecked();
+  await uploads.check();
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByText('Settings saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+});
+
