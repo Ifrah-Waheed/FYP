@@ -94,7 +94,7 @@ def classification_metrics(matrix):
 def train(archive, splits, args):
     import torch
     from torch import nn
-    from torch.utils.data import DataLoader, TensorDataset
+    from torch.utils.data import DataLoader, Dataset
     from .cnn import ARCHITECTURE, IMAGE_SIZE, RetinalCNN, pixels
     from .screening import GRADES
 
@@ -103,24 +103,27 @@ def train(archive, splits, args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Training device: {device}", flush=True)
 
-    def load(split, shuffle=False):
-        # Cache only resized uint8 images so the ZIP is decoded once.
-        rows = sorted(splits[split])
-        images = torch.empty((len(rows), 3, IMAGE_SIZE, IMAGE_SIZE), dtype=torch.uint8)
-        for index, (path, _) in enumerate(rows):
+    class ZipImages(Dataset):
+        def __init__(self, rows):
+            self.rows = rows
+
+        def __len__(self):
+            return len(self.rows)
+
+        def __getitem__(self, index):
+            path, grade = self.rows[index]
             try:
-                with Image.open(io.BytesIO(archive.read(path))) as image:
-                    images[index] = pixels(image)
+                with archive.open(path) as stream, Image.open(stream) as image:
+                    return pixels(image), grade
             except (OSError, ValueError) as exc:
                 raise ValueError(f"Could not decode {path}") from exc
-            if (index + 1) % 250 == 0:
-                print(f"Prepared {split}: {index + 1}/{len(rows)}", flush=True)
-        labels = torch.tensor([label for _, label in rows])
-        return DataLoader(TensorDataset(images, labels), batch_size=args.batch_size, shuffle=shuffle)
+
+    def load(split, shuffle=False):
+        return DataLoader(ZipImages(sorted(splits[split])), batch_size=args.batch_size, shuffle=shuffle)
 
     training, validation = load("train", shuffle=True), load("valid")
     model = RetinalCNN().to(device)
-    counts = torch.bincount(training.dataset.tensors[1], minlength=CLASSES).float()
+    counts = torch.bincount(torch.tensor([grade for _, grade in splits["train"]]), minlength=CLASSES).float()
     if min(counts) == 0:
         raise ValueError("The training split must contain all five grades.")
     weights = counts.rsqrt()
@@ -156,6 +159,8 @@ def train(archive, splits, args):
                "split_sizes": {split: len(rows) for split, rows in splits.items()},
                "selected_epoch": best_epoch, "history": history,
                "test": evaluate(model, load("test"), device)}
+    if args.aptos_labels:
+        metrics["dataset"] = "APTOS 2019 labelled training release, internal stratified split (seed 42)"
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".tmp")
     torch.save({"architecture": ARCHITECTURE, "image_size": IMAGE_SIZE, "grades": list(GRADES),
@@ -168,6 +173,7 @@ def train(archive, splits, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--aptos-labels", type=Path, help="Read APTOS train.csv with the labelled train.zip.")
     parser.add_argument("--output", type=Path, default=Path("data/dr-cnn.pt"))
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -178,7 +184,13 @@ def main():
     if min(args.epochs, args.batch_size, args.threads) < 1 or args.output.suffix != ".pt":
         parser.error("Epochs, batch size and threads must be positive and output must end in .pt.")
     with ZipFile(args.archive) as archive:
-        splits, excluded = read_splits(archive)
+        if args.aptos_labels:
+            from .aptos import read_aptos_splits
+            if not args.inspect and (args.output == Path("data/dr-cnn.pt") or args.output.exists() or args.output.with_suffix(".json").exists()):
+                parser.error("Choose an unused --output path for APTOS.")
+            splits, excluded = read_aptos_splits(archive, args.aptos_labels)
+        else:
+            splits, excluded = read_splits(archive)
         if any(not rows for rows in splits.values()):
             raise ValueError("All three dataset splits must contain annotated images.")
         print(json.dumps({"excluded_duplicates": excluded, **{

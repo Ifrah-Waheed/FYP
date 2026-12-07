@@ -10,9 +10,9 @@ IMAGE_SIZE = 224
 FEATURES = 768
 
 
-def load_backbone():
-    source = DATA / "dinov2-source"
-    weights = DATA / "dinov2-vits14-backbone.pth"
+def load_backbone(directory=DATA):
+    source = directory / "dinov2-source"
+    weights = directory / "dinov2-vits14-backbone.pth"
     if not source.is_dir() or not weights.is_file():
         raise FileNotFoundError("DINOv2 source or backbone weights are missing. See README.md.")
     model = torch.hub.load(str(source), "dinov2_vits14", source="local", pretrained=False)

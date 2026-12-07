@@ -150,6 +150,12 @@ $archive = 'C:\Users\IFRAH WAHEED\Downloads\archive.zip'
 
 The trainer freezes the pretrained ViT-S/14, combines its final class token and mean patch token, and fits one linear classifier to the five DR grades. It reuses the deduplicated CNN train, validation, and test splits. It saves the head as `data/dr-dinov2.pt` and held-out metrics as `data/dr-dinov2.json`. Set `RETINACARE_DINO_CHECKPOINT=./data/dr-dinov2.pt` in `.env` alongside the CNN checkpoint and restart FastAPI. Each model has its own score threshold. The DINOv2 default is 0.50.
 
+### APTOS 2019 on Colab
+
+Keep the official labelled `train.zip` and `train.csv` in `D:\Datasets\APTOS2019`. Leave the images in the ZIP. Open `APTOS-CNN-DINOv2-Colab.ipynb` in Colab with a GPU runtime and follow its instructions for private Drive storage. Save any downloaded checkpoints and extracted features to `E:\RetinaCare_Training`.
+
+Both trainers use the same seed-42, approximately 70/15/15 stratified split after exact-file deduplication. The holdout comes from the labelled release. The notebook finishes CNN training before starting DINOv2 feature extraction and writes new checkpoints separately from the app's active checkpoints.
+
 On the 338-image held-out split, DINOv2 achieved 63.3% argmax accuracy, 43.5% balanced accuracy, and 0.706 quadratic weighted kappa. The CNN achieved 50.3%, 34.8%, and 0.496 on the same split. These are dataset results before score-threshold abstention. DINOv2 correctly classified 4 of 15 grade-4 images. Both models remain experimental.
 
 ## EfficientNet-B1
