@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
-from sqlalchemy import JSON, Boolean, ForeignKey, String, Text, create_engine, event
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, String, Text, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.schema import CreateIndex
 from .config import DATA
 
 DATA.mkdir(parents=True, exist_ok=True)
@@ -33,6 +34,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(default="user")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[str] = mapped_column(default=now)
+
+
+single_admin = Index("uq_users_single_admin", User.role, unique=True, sqlite_where=User.role == "admin")
 
 
 class Token(Base):
@@ -73,8 +77,19 @@ class Setting(Base):
     value: Mapped[dict] = mapped_column(JSON)
 
 
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str]
+    target: Mapped[str]
+    created_at: Mapped[str] = mapped_column(default=now)
+
+
 def initialize():
     Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(CreateIndex(single_admin, if_not_exists=True))
 
 
 def database():

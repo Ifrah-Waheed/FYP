@@ -40,6 +40,8 @@ class RetinalCNN(nn.Module):
 
 
 class CNNInference:
+    version = ARCHITECTURE
+
     def __init__(self, checkpoint: Path, minimum_score: float):
         payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if (payload.get("architecture"), payload.get("image_size"), payload.get("grades")) != (
@@ -70,18 +72,18 @@ class CNNInference:
         return result
 
 
-def gradcam_images(activation, image):
+def gradcam_images(activation, image, image_size=IMAGE_SIZE, content_box=None):
     # Undo the model input padding before scaling the visible heatmap.
     original_width, original_height = ImageOps.exif_transpose(image).size
-    scale = IMAGE_SIZE / max(original_width, original_height)
+    scale = image_size / max(original_width, original_height)
     width, height = max(1, round(original_width * scale)), max(1, round(original_height * scale))
-    left, top = round((IMAGE_SIZE - width) / 2), round((IMAGE_SIZE - height) / 2)
+    left, top = round((image_size - width) / 2), round((image_size - height) / 2)
     if not activation.isfinite().all() or activation.max().item() <= 0:
         return None
     intensity = Image.new("F", (activation.shape[1], activation.shape[0]))
     intensity.putdata(activation.flatten().tolist())
-    intensity = intensity.resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BILINEAR)
-    intensity = intensity.crop((left, top, left + width, top + height))
+    intensity = intensity.resize((image_size, image_size), Image.Resampling.BILINEAR)
+    intensity = intensity.crop(content_box or (left, top, left + width, top + height))
     low, high = intensity.getextrema()
     if high <= low:
         return None

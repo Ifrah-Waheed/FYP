@@ -61,19 +61,33 @@ def evaluate(model, loader, device):
         for images, labels in loader:
             predicted = model(images.to(device)).argmax(1).cpu()
             matrix += torch.bincount(labels * CLASSES + predicted, minlength=CLASSES ** 2).reshape(CLASSES, CLASSES)
+    return {
+        **classification_metrics(matrix),
+        "batched_ms_per_image": (time.perf_counter() - start) * 1000 / matrix.sum().item(),
+    }
+
+
+def classification_metrics(matrix):
+    """Summarize a five-grade confusion matrix."""
+    import torch
+
     total = matrix.sum()
     actual, predicted = matrix.sum(1), matrix.sum(0)
     expected = actual[:, None] * predicted[None, :] / total
     grades = torch.arange(CLASSES)
     weights = (grades[:, None] - grades[None, :]).square()
     disagreement = (expected * weights).sum().item()
+    support = actual > 0
+    recall = matrix.diag() / actual.clamp(min=1)
+    f1 = 2 * matrix.diag() / (actual + predicted).clamp(min=1)
     return {
         "samples": int(total),
         "accuracy": (matrix.diag().sum() / total).item(),
-        "balanced_accuracy": (matrix.diag() / actual.clamp(min=1))[actual > 0].mean().item(),
+        "balanced_accuracy": recall[support].mean().item(),
+        "macro_f1": f1[(actual + predicted) > 0].mean().item(),
+        "recall_by_grade": [float(recall[i]) if support[i] else None for i in range(CLASSES)],
         "quadratic_weighted_kappa": 1 - (matrix * weights).sum().item() / disagreement if disagreement else None,
         "confusion_matrix": matrix.int().tolist(),
-        "batched_ms_per_image": (time.perf_counter() - start) * 1000 / total.item(),
     }
 
 

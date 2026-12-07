@@ -2,7 +2,7 @@
 
 **Explainable AI-Based Multi-Disease Retinal Screening and Severity Assessment Using Fundus Images**
 
-RetinaCare is a local university prototype. It checks basic image quality on uploaded fundus photographs, stores each user's screening records, and generates PDF summaries. A separate deterministic sample illustrates five-class diabetic retinopathy (DR) grading.
+RetinaCare is a local university prototype by Ifrah Waheed and Mahnoor Wasif. It checks basic image quality on uploaded fundus photographs, stores each user's screening records, and generates PDF summaries. A separate deterministic sample illustrates five-class diabetic retinopathy (DR) grading.
 
 ## Windows PowerShell setup
 
@@ -27,6 +27,10 @@ To use the technical admin area, create an administrator before starting the app
 
 ## Run locally
 
+After completing setup, run `npm.cmd start` from the project root to launch both servers in one terminal. Open the `Local` URL printed by Vite. The frontend prefers port 5188, and the launcher selects available ports when needed. Use Ctrl+C to stop both servers.
+
+To run the servers in separate terminals, use the commands below.
+
 PowerShell window 1, from the project root:
 
 ~~~powershell
@@ -50,7 +54,7 @@ Vite proxies /api to FastAPI. Use the frontend address for both user and admin s
 ## Try the workflow
 
 1. Start screening, register a user, and open **Upload Fundus Image** from the dashboard.
-2. Use a de-identified JPEG, PNG, or WebP fundus photograph. You can use public/fundus.png to exercise the upload flow with an illustration. Select the eye and grant processing permission.
+2. Use a de-identified JPEG or PNG fundus photograph with its retinal field visible. The bundled illustration can be viewed through the demo case. Select the eye and grant processing permission.
 3. Open the quality feedback and screening overview. Accepted uploads show **Model unavailable** until a trained CNN is configured. A blank or very dark image should show **Unsuitable** with no disease grade.
 4. Open **Detailed analysis**, **Preview report**, and **Download PDF**. Saved records appear in **Reports & history**. Submit feedback from **Profile & settings**.
 5. Use **Open demo case** from the dashboard or upload page to see a fixed grade, illustrative scores, and a prominently labelled demo PDF.
@@ -65,13 +69,25 @@ Vite proxies /api to FastAPI. Use the frontend address for both user and admin s
 | RETINACARE_SECURE_COOKIE | false | Allows the session cookie over local HTTP. Set to true when running behind HTTPS. |
 | RETINACARE_FRONTEND_ORIGIN | http://127.0.0.1:5173 | Trusted browser origin for writes. Use this exact address in the browser. |
 | RETINACARE_MAX_BYTES | 10485760 | 10 MiB maximum image size. |
-| RETINACARE_MIN_EDGE | 256 | Minimum pixels on each image edge. |
+| RETINACARE_MIN_IMAGE_SIDE_PX | 160 | Minimum native pixels on each image edge. |
+| RETINACARE_LOW_RESOLUTION_WARN_SIDE_PX | 224 | Show a low-resolution warning when a valid image has a shorter edge below this value. |
 | RETINACARE_MAX_PIXELS | 16000000 | Maximum decoded width times height. |
 | RETINACARE_DATA_DIR | data/ | SQLite database and private originals. Use the project's data directory or an external directory that is outside the frontend server's workspace. |
 
-The initialization command creates the SQLite schema. FastAPI also initializes it on startup. This initial release uses SQLAlchemy create-all and has no versioned migrations. Stop the backend and back up the database and its images directory together before schema or storage changes. User uploads use generated filenames. The browser only retrieves originals and PDFs through authenticated, owner-checked endpoints.
+The initialization command creates the SQLite schema. FastAPI also initializes it on startup. This initial release uses SQLAlchemy create-all and has no versioned migrations. Stop the backend and back up the database and its images directory together before schema or storage changes. User uploads use generated filenames. Member endpoints check ownership, and separate admin endpoints check technical admin access.
 
-Sign in at http://127.0.0.1:5173/admin with the account created by the initialization command. Technical admins can search accounts, edit their display names, assign User or Technical Admin access, and activate or suspend other accounts. Role and status changes invalidate existing sessions. Screening detail pages show operational metadata, and admins can review feedback and pause uploads. Image, explanation, and report retrieval remains restricted to the owning user. Passwords use salted PBKDF2-HMAC-SHA256. Session and password reset token digests are stored in SQLite.
+Sign in at http://127.0.0.1:5173/admin with the single account created by the initialization command. The technical admin can search user accounts, edit display names, and activate or suspend user access. Status changes invalidate existing sessions. Public signup creates a screening user account. The admin dashboard counts submitted screenings across accounts, excluding demos. The technical admin can review screening details, originals, available explanations and PDFs, review feedback, and pause uploads. Members access their own records. Passwords use salted PBKDF2-HMAC-SHA256. Session and password reset token digests are stored in SQLite.
+
+## Upload quality preview
+
+Selecting a file on **Upload & quality check** runs a separate preview and shows its status before disease screening. The preview saves no screening or original. The server repeats the quality gate when a screening is submitted.
+
+The preview and final submission return separate file validation, preliminary circular fundus-field, and quality-metrics decisions. A failed prerequisite skips subsequent decisions. New uploads accept JPEG/PNG. Previously saved WebP originals remain available.
+
+JFIF files are accepted when the decoder verifies JPEG bytes. Native image dimensions are checked before fundus assessment. The 160 px minimum and 224 px warning threshold are engineering defaults based on the model input sizes. All native short edges in the current training and validation splits were at least 960 px. In a 40-image validation sample balanced across the five grades, simulated downsampling to 224 px preserved the observed argmax accuracies of CNN (37.5%) and DINOv2 (60.0%). At 160 px, CNN remained at 37.5% and DINOv2 fell to 55.0%. This simulation does not establish performance on native low-resolution images. Resizing during model preprocessing adds no captured retinal detail.
+
+Measurement settings and provisional limits are in `backend/config.py`. Metrics use the visible field at a standardized resolution. Exposure uses intensity and histogram tails, blur uses Laplacian variance, and contrast uses intensity standard deviation. Illumination and noise measurements are proxies. Field geometry cannot verify the optic disc, macula, or image identity. The validation split contains DR grades, so a labelled image-quality and non-fundus challenge set is still needed to validate these provisional limits. The disease models still receive the original image through their training preprocessors.
+
 
 ## What is implemented
 
@@ -83,7 +99,8 @@ Sign in at http://127.0.0.1:5173/admin with the account created by the initializ
 | Glaucoma and AMD | Not assessed. |
 | Grad-CAM and lesions | New eligible CNN results can include a private Grad-CAM heatmap and overlay. Older, demo, and uncertain records can show artifact unavailability. Lesion segmentation remains unavailable. |
 | Reports | Downloadable PDFs and an in-app preview use the stored assessment. Demo PDFs carry a prominent demo label. Rejected images report that no disease assessment was performed. |
-| Model comparison | ResNet and EfficientNet are listed as candidates with “Not evaluated” fields until evaluation data is available. |
+| Model comparison | Shows saved held-out CNN, DINOv2, and EfficientNet-B1 metrics from the training evaluation files. A model without an evaluation file is marked “Not evaluated”. |
+| Operational review | Flags are derived from image-quality warnings, uncertain results, and processing failures. The technical audit log shows up to 200 recent account, feedback, and upload-setting changes recorded after this feature was added. |
 
 DR class order is 0 No DR detected, 1 Mild non-proliferative DR, 2 Moderate non-proliferative DR, 3 Severe non-proliferative DR, and 4 Proliferative DR. Grade 0 applies only to diabetic retinopathy. Scores describe the model output for a case. Evaluation metrics describe performance on an evaluation dataset.
 
@@ -104,7 +121,17 @@ The checkpoint is saved to data/dr-cnn.pt and the evaluation metrics to data/dr-
 
 The 12-epoch CPU run selected epoch 9 with validation quadratic weighted kappa of 0.442. On the 338-image held-out split, argmax accuracy was 50.3%, balanced accuracy was 34.8%, and quadratic weighted kappa was 0.496. None of the 15 grade-4 images were classified as grade 4. Loading this checkpoint is opt-in for local experimentation.
 
-The proposal lists additional enhancement methods such as CLAHE and denoising. The current checkpoint uses the same RGB resizing and padding at training and inference. Applying other enhancements would require retraining or evaluating the checkpoint with that pipeline. Image-quality labels in the app are **Suitable**, **Needs attention**, and **Unsuitable**.
+### Enhance and recheck
+
+The upload preview runs a single metric-directed repair attempt for recoverable cases. It shows the selected corrections, before/after measurements, and side-by-side comparison. A severe failure bypasses repair. A repaired image must reach **Good** on recheck to be accepted. Black-border removal requires an isolated field with adequate native pixels and almost entirely dark excluded margins. The repair settings and severity bounds in `backend/config.py` are experimental.
+
+The original is the default inference input, including for an accepted repair. `RETINACARE_USE_ENHANCED_FOR_INFERENCE=true` opts in to using the full enhanced image only when the recheck passes. Both models retain their own training resize and normalization. Use the same labelled validation pairs to compare the input variants before considering a change:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.evaluate_enhancement --archive "$env:USERPROFILE\Desktop\archive.zip"
+```
+
+The script reports paired argmax accuracy, macro F1, per-grade recall, quadratic weighted kappa, and the quality gate's rejection rate. Gradability accuracy and incorrect acceptance require separate suitability labels. The 339-image validation run produced four accepted illumination repairs. Their predictions were unchanged in both models. These four images provide limited evidence about other repair techniques or score-threshold behavior.
 
 ## DINOv2 model
 
@@ -125,6 +152,20 @@ The trainer freezes the pretrained ViT-S/14, combines its final class token and 
 
 On the 338-image held-out split, DINOv2 achieved 63.3% argmax accuracy, 43.5% balanced accuracy, and 0.706 quadratic weighted kappa. The CNN achieved 50.3%, 34.8%, and 0.496 on the same split. These are dataset results before score-threshold abstention. DINOv2 correctly classified 4 of 15 grade-4 images. Both models remain experimental.
 
+## EfficientNet-B1
+
+EfficientNet-B1 uses TorchVision ImageNet-1K V2 weights and a new five-grade head. Install a TorchVision build compatible with your PyTorch installation. The trainer uses the same ZIP loader and requires the original 1,573/339/338 split counts and four exact duplicate exclusions. It trains the head for five epochs, then unfreezes the last three feature blocks for up to 25 more epochs. Validation QWK selects the checkpoint across both stages. The score cutoff is reported separately from raw argmax test metrics.
+
+```powershell
+$env:TORCH_HOME = Join-Path (Get-Location) 'data\torch-cache'
+.\.venv\Scripts\python.exe -m backend.train_efficientnet --archive "$env:USERPROFILE\Desktop\archive.zip" --inspect
+.\.venv\Scripts\python.exe -m backend.train_efficientnet --archive "$env:USERPROFILE\Desktop\archive.zip" --batch-size 16
+```
+
+CUDA is selected when available. The [Colab notebook](EfficientNet-B1-Colab.ipynb) runs the same code on a GPU and saves the training curves and test confusion matrix. It needs a ZIP of the updated `backend/` source folder and the original data ZIP, both in the notebook's private Drive folder.
+
+After training, place `dr-efficientnet-b1.pt` and `dr-efficientnet-b1.json` in `data/`. Set `RETINACARE_EFFICIENTNET_CHECKPOINT=./data/dr-efficientnet-b1.pt` in the local `.env` and restart the backend. The default `RETINACARE_EFFICIENTNET_MIN_SCORE` is `0.50`. Past screenings retain their saved results, and the EfficientNet-B1 tab shows an unavailable state until a new screening produces a result. Grad-CAM is model attribution.
+
 ## Verification
 
 ~~~powershell
@@ -133,6 +174,6 @@ npm.cmd run build
 npm.cmd exec -- playwright test
 ~~~
 
-The build runs TypeScript checking and bundles the Vite frontend. API tests use an isolated SQLite database and synthetic inputs. Playwright uses installed Microsoft Edge, ports 5174 and 8001, and isolated test accounts and storage. The browser tests exercise registration, upload, report download, responsive navigation, account search, role editing, and upload settings.
+The build runs TypeScript checking and bundles the Vite frontend. API tests use an isolated SQLite database and synthetic inputs. Playwright uses installed Microsoft Edge, ports 5174 and 8001, and isolated test accounts and storage. The browser tests exercise registration, upload, report download, responsive navigation, account search, suspension, and upload settings.
 
-Verified on Windows: all nine backend tests passed, including independent model results and PDF reports. The Edge screening flow passed with model switching, and a prior live CNN check verified owner-only access to Grad-CAM.
+Verified on Windows: all nine backend tests passed, including independent model results and PDF reports. The Edge screening flow passed with model switching. Member Grad-CAM endpoints require ownership.

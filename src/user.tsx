@@ -1,18 +1,28 @@
 ﻿import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, errorMessage, type Account, type Config, type Screening } from './api';
+import { api, errorMessage, type Account, type Config, type ImageQuality, type Screening } from './api';
 import { date, labels, Loading, Notice, PageTitle, percent, shortId, Status, Table, useResource } from './ui';
 
 const grades = ['No DR detected', 'Mild non-proliferative DR', 'Moderate non-proliferative DR',
   'Severe non-proliferative DR', 'Proliferative DR'];
 
+const dashboardPrivacyKey = (id: number) => 'retinacare.hide-dashboard-details.' + id;
+
+function dashboardDetailsHidden(id: number) {
+  try { return localStorage.getItem(dashboardPrivacyKey(id)) === 'true'; }
+  catch { return false; }
+}
+
 function HistoryTable({ records }: { records: Screening[] }) {
   if (!records.length) return <div className="empty"><span className="step-icon" aria-hidden="true">▤</span><h3>No screenings yet</h3><p>Your results will appear here after your first upload.</p></div>;
-  return <Table headers={['Screening', 'Date', 'Eye', 'Quality', 'Status', 'Report']}>
+  return <Table headers={['Screening', 'Date', 'Eye', 'Quality', 'Status', 'DR summary', 'Report']}>
     {records.map(row => <tr key={row.id}>
       <td><Link to={'/results/' + row.id}>{shortId(row.id)}</Link></td><td>{date(row.created_at)}</td><td>{labels[row.eye]}</td>
       <td><Status value={row.quality.status}/></td><td>{row.prediction.dinov2 && <span className="muted">CNN </span>}<Status value={row.processing_status}/></td>
-      <td><Link to={'/reports/' + row.id}>Preview</Link></td>
+      <td>{row.processing_status === 'rejected' ? 'Image not suitable' : row.prediction.dr.grade === null ? 'Not assessed' : `${row.demo ? 'Sample' : 'CNN'} · Grade ${row.prediction.dr.grade}`}
+        {row.prediction.dinov2?.dr.grade != null && <><br/>DINOv2 · Grade {row.prediction.dinov2.dr.grade}</>}
+        {row.prediction.efficientnet_b1?.dr.grade != null && <><br/>EfficientNet-B1 · Grade {row.prediction.efficientnet_b1.dr.grade}</>}</td>
+      <td><Link to={'/reports/' + row.id} aria-label={'Preview report for ' + shortId(row.id)}>Preview</Link></td>
     </tr>)}
   </Table>;
 }
@@ -37,6 +47,7 @@ function SampleAction() {
 
 export function Dashboard({ account, config }: { account: Account; config?: Config }) {
   const history = useResource(api.history);
+  const hideDetails = dashboardDetailsHidden(account.id);
   const uploads = history.data?.filter(run => !run.demo);
   const latest = uploads?.[0];
   return <>
@@ -46,18 +57,16 @@ export function Dashboard({ account, config }: { account: Account; config?: Conf
         <Link className="button" to="/upload">Upload Fundus Image</Link></div>
       <img src="/fundus-preview.webp" alt="" />
     </section>
-    {history.error ? <Notice tone="error">{history.error}</Notice> : !uploads ? <Loading/> : <>
-      <div className="cards three">
-        <Stat label="Total uploads" value={uploads.length}/>
-        <Stat label="Completed assessments" value={uploads.filter(run => run.processing_status === 'completed').length}/>
-        <Stat label="Cases needing attention" value={uploads.filter(run => run.processing_status !== 'completed' || run.quality.status !== 'suitable').length}/>
-      </div>
+    {hideDetails ? <section className="card block">
+      <div className="split section-heading"><h2>Screening activity is hidden on this dashboard</h2><Link to="/reports">Open screening history</Link></div>
+    </section> : history.error ? <Notice tone="error">{history.error}</Notice> : !uploads ? <Loading/> : <>
+      <div className="activity-strip"><strong>{uploads.length}</strong> personal {uploads.length === 1 ? 'screening' : 'screenings'}</div>
       {latest && <section className="card block">
         <h2>Latest assessment</h2>
-        <div className="split"><div><strong>{labels[latest.eye]}</strong><p>{date(latest.created_at)} <Status value={latest.processing_status}/></p></div>
+        <div className="split"><div><strong>{labels[latest.eye]} · {latest.processing_status === 'rejected' ? 'Image not suitable' : latest.prediction.dr.label}</strong><p>{date(latest.created_at)} <Status value={latest.processing_status}/></p></div>
           <Link className="button secondary" to={'/results/' + latest.id}>View assessment</Link></div>
       </section>}
-      <section className="card block"><h2>Recent screening history</h2><HistoryTable records={history.data?.slice(0, 5) ?? []}/></section>
+      <section className="card block"><div className="split section-heading"><h2>Recent screening history</h2><Link to="/reports">View all screenings</Link></div><HistoryTable records={uploads.slice(0, 5)}/></section>
     </>}
     {config?.demo && <SampleAction/>}
   </>;
@@ -75,24 +84,47 @@ export function Upload({ config }: { config?: Config }) {
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState('');
+  const [quality, setQuality] = useState<ImageQuality>();
+  const [qualityError, setQualityError] = useState('');
+  const [qualityAttempt, setQualityAttempt] = useState(0);
   const navigate = useNavigate();
 
   useEffect(() => {
     if (!file) { setPreview(''); return; }
-    const url = URL.createObjectURL(file);
+    const url = URL.createObjectURL(/\.jfif$/i.test(file.name) ? new Blob([file], { type: 'image/jpeg' }) : file);
     setPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
+  useEffect(() => {
+    if (!file) return;
+    const controller = new AbortController();
+    api.checkQuality(file, controller.signal)
+      .then(result => { if (!controller.signal.aborted) setQuality(result); })
+      .catch(reason => { if (!controller.signal.aborted) setQualityError(errorMessage(reason)); });
+    return () => controller.abort();
+  }, [file, qualityAttempt]);
+
   function select(next?: File) {
     if (!next) return;
     setError('');
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(next.type)) {
-      setError('Choose a JPEG, PNG, or WebP image.');
-      return;
-    }
-    if (config && next.size > config.max_bytes) {
-      setError('This file exceeds the upload size limit.');
+    setFile(undefined);
+    setQuality(undefined);
+    setQualityError('');
+    setConsent(false);
+    const problem = next.size === 0 ? 'The image file is empty.' :
+      config && next.size > config.max_bytes ? 'This file exceeds the upload size limit.' :
+      next.type && !['image/jpeg', 'image/png', 'image/jfif'].includes(next.type) && !/\.jfif$/i.test(next.name) ?
+        'Choose a JPEG or PNG image. The file format is unsupported.' : '';
+    if (problem) {
+      setQuality({
+        status: 'unsuitable', issues: [problem], method: 'Browser file validation.', width: null, height: null,
+        checks: {
+          file_validation: { passed: false, reason: problem },
+          fundus_check: { passed: null, reason: 'Skipped because file validation failed.' },
+          quality_metrics: { passed: null, reason: 'Skipped because file validation failed.' },
+        },
+      });
       return;
     }
     setFile(next);
@@ -100,6 +132,7 @@ export function Upload({ config }: { config?: Config }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (!quality || quality.status === 'unsuitable') return;
     if (!file || !eye || !consent) { setError('Select an image and eye and grant processing permission.'); return; }
     setBusy(true);
     setError('');
@@ -109,21 +142,20 @@ export function Upload({ config }: { config?: Config }) {
   }
 
   if (busy) return <>
-    <PageTitle title="Checking image quality" description="Keep this page open while RetinaCare processes your image."/>
-    <ScreeningSteps current="Quality check"/>
+    <PageTitle title="Submitting your screening" description="Keep this page open until your result is ready."/>
     <div className="quality-workspace">
       {preview && <figure className="card screening-preview"><img src={preview} alt="Selected fundus image preview"/><figcaption>{file?.name}</figcaption></figure>}
       <section className="card quality-progress" aria-busy="true">
         <h2>Screening in progress</h2>
         <progress aria-label="Screening in progress"/>
-        <p role="status">Your image is being checked. Results will open automatically.</p>
+        <p role="status">RetinaCare is uploading your image and waiting for the screening response.</p>
       </section>
     </div>
   </>;
 
   return <>
     <PageTitle title="Upload & quality check"/>
-    <ScreeningSteps current="Upload"/>
+    <ScreeningSteps current={file ? 'Quality check' : 'Upload'}/>
     {config?.uploads_enabled === false && <Notice tone="warning">Image uploads are temporarily paused.</Notice>}
     <div className="upload-workspace">
     <form className="card upload-card" onSubmit={submit}>
@@ -136,27 +168,42 @@ export function Upload({ config }: { config?: Config }) {
             event.preventDefault(); setDrag(false);
             if (!busy && config?.uploads_enabled !== false) select(event.dataTransfer.files[0]);
           }}>
-          <span className="step-icon" aria-hidden="true">↑</span><strong>{file ? 'Choose a replacement image' : 'Choose an image or drag it here'}</strong>
-          <span>JPEG, PNG, or WebP{config && ' · up to ' + (config.max_bytes / 1048576).toFixed(1) + ' MiB'}</span>
-          {config && <span>Minimum {config.min_edge} px per side · up to {config.max_pixels.toLocaleString()} pixels</span>}
-          <input type="file" accept="image/jpeg,image/png,image/webp" onChange={event => {
+          <span className="step-icon" aria-hidden="true">↑</span><strong>{file ? 'Replace image' : 'Browse files'}</strong>
+          <span>Or drag a fundus photograph here</span>
+          <span>Selecting a file sends it for a quality preview. It is saved only if you submit a screening.</span>
+          <span>JPEG (including JFIF) or PNG{config && ' · up to ' + (config.max_bytes / 1048576).toFixed(1) + ' MiB'}</span>
+          {config && <span>Minimum {config.min_edge} px per side · {config.low_resolution_warn_edge} px or more recommended</span>}
+          <input className="sr-only" type="file" accept="image/jpeg,image/png,image/jfif,.jpg,.jpeg,.jfif,.png" aria-label={file ? 'Replace image' : 'Browse files'} onChange={event => {
             select(event.target.files?.[0]); event.target.value = '';
           }}/>
         </label>
         {file && <div className="preview-row">
           {preview && <img src={preview} alt="Selected fundus image preview"/>}
-          <span>{file.name}</span><button className="button secondary" type="button" onClick={() => { setFile(undefined); setError(''); }}>Remove</button>
+          <span>{file.name}</span><button className="button secondary" type="button" onClick={() => { setFile(undefined); setQuality(undefined); setQualityError(''); setConsent(false); setError(''); }}>Remove</button>
         </div>}
+        {(file || quality) && (qualityError ? <>
+          <Notice tone="error">{qualityError}</Notice>
+          <button className="button secondary" type="button" onClick={() => { setQualityError(''); setQualityAttempt(attempt => attempt + 1); }}>Retry quality check</button>
+        </> : quality ? <Notice tone={quality.status === 'unsuitable' ? 'error' : quality.status === 'needs_attention' ? 'warning' : 'info'}>
+          <strong>{qualityLabel(quality)}</strong>
+          <QualityChecks quality={quality} originalImage={preview}/>
+          {quality.status === 'unsuitable' && <p>Choose another JPEG or PNG fundus photograph.</p>}
+        </Notice> : <section className="quality-progress" aria-busy="true">
+          <Loading>Checking image quality and enhancing if needed…</Loading>
+          <progress aria-label="Image assessment in progress"/>
+        </section>)}
         <label>Eye<select value={eye} onChange={event => setEye(event.target.value)} required>
           <option value="">Select eye</option><option value="left">Left eye</option><option value="right">Right eye</option>
         </select></label>
         <label className="check"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} required/>
           I give permission for RetinaCare to store and process this image.</label>
+        <p className="muted">The technical administrator can review submitted screenings and reports.</p>
         {error && <Notice tone="error">{error}</Notice>}
-        <button className="button">Run quality check</button>
+        <button className="button" disabled={!quality || quality.status === 'unsuitable'}>Continue to screening</button>
       </fieldset>
     </form>
     <aside className="card upload-guidance"><h2>Choose a clear photo</h2>
+      <p>Use an existing retinal fundus photograph taken with a fundus camera. A phone photo of the outside of the eye is unsuitable.</p>
       <ul className="feature-list"><li>Keep the full retinal field visible.</li><li>Avoid glare, blur, and heavy shadows.</li></ul>
     </aside>
     </div>
@@ -189,19 +236,82 @@ function Grade({ run }: { run: Screening }) {
 }
 
 function QualitySummary({ run }: { run: Screening }) {
-  return <><Status value={run.quality.status}/>
-    {run.quality.issues.length > 0 && <ul className="feature-list">{run.quality.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
-    <details className="disclosure"><summary>Quality check details</summary><p>{run.quality.method}</p>
-      {run.quality.width && <p>{run.quality.width} × {run.quality.height} pixels</p>}
-    </details></>;
+  return <><Status value={run.quality.status}/> {run.quality.decision && <strong>{qualityLabel(run.quality)}</strong>}
+    {!run.quality.checks && run.quality.issues.length > 0 && <ul className="feature-list">{run.quality.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+    <QualityChecks quality={run.quality} originalImage={run.image_url}/></>;
 }
 
-function AnalysisViewer({ run, showGradCam = true }: { run: Screening; showGradCam?: boolean }) {
+function qualityLabel(quality: ImageQuality) {
+  if (quality.decision === 'enhanced_accepted') return 'Enhanced and accepted';
+  if (quality.decision === 'rejected_after_enhancement') return 'Rejected after enhancement';
+  if (quality.decision === 'good') return 'Good';
+  return quality.status === 'unsuitable' ? 'Image not suitable' : quality.status === 'needs_attention' ? 'Needs attention' : 'Image suitable';
+}
+
+const checkNames = { file_validation: 'File validation', fundus_check: 'Fundus check', quality_metrics: 'Quality metrics' } as const;
+const metricNames: Record<string, string> = {
+  field_coverage: 'Field coverage (fraction)', field_circularity: 'Field circularity',
+  field_box_fill: 'Bounding box fill (fraction)', field_aspect: 'Field aspect ratio',
+  sharpness: 'Sharpness (Laplacian variance)', mean_brightness: 'Mean brightness (0–255)',
+  contrast: 'Contrast (intensity standard deviation)', dark_fraction: 'Dark pixels (fraction)',
+  bright_fraction: 'Bright pixels (fraction)', illumination_variation: 'Illumination variation',
+  noise_residual: 'Noise proxy (median residual)',
+};
+
+const metricValue = (value?: number) => value?.toLocaleString(undefined, { maximumFractionDigits: 5 }) ?? 'Unavailable';
+
+export function QualityChecks({ quality, originalImage }: { quality: ImageQuality; originalImage?: string | null }) {
+  const { checks, metrics, enhancement } = quality;
+  const [view, setView] = useState<'both' | 'original' | 'enhanced'>('both');
+  return <>
+    {quality.resolution_warning && <Notice tone="warning">{quality.resolution_warning}</Notice>}
+    {checks && <ul className="quality-check-list">{(Object.keys(checkNames) as (keyof typeof checkNames)[]).map(key => {
+      const { passed, reason } = checks[key];
+      return <li key={key}><strong>{checkNames[key]} · {passed === null ? 'Skipped' : passed ? 'Pass' : 'Fail'}</strong><p>{reason}</p></li>;
+    })}</ul>}
+    {quality.decision === 'unsuitable' && quality.issues[0] !== checks?.fundus_check.reason &&
+      <p>{quality.issues.join(' ')}</p>}
+    {enhancement && <section className="block">
+      <h3>Enhancement attempt</h3>
+      {quality.status === 'unsuitable' && <p>{quality.issues.join(' ')}</p>}
+      <ul className="feature-list">{enhancement.steps.map(step => <li key={step.name}><strong>{step.name}.</strong> {step.reason}</li>)}</ul>
+      {originalImage && quality.enhanced_image_url && <>
+        <div className="tabs" aria-label="Enhancement image views">
+          <button type="button" aria-pressed={view === 'both'} onClick={() => setView('both')}>Compare images</button>
+          <button type="button" aria-pressed={view === 'original'} onClick={() => setView('original')}>View original</button>
+          <button type="button" aria-pressed={view === 'enhanced'} onClick={() => setView('enhanced')}>View enhanced</button>
+        </div>
+        <div className={'image-comparison' + (view === 'both' ? ' has-original' : '')}>
+          {view !== 'enhanced' && <figure><figcaption>Original · {enhancement.before.width} × {enhancement.before.height} px</figcaption><img className="viewer-image" src={originalImage} alt="Original image before enhancement"/></figure>}
+          {view !== 'original' && <figure><figcaption>Enhanced preview · source {enhancement.after.width} × {enhancement.after.height} px</figcaption><img className="viewer-image" src={quality.enhanced_image_url} alt="Image after enhancement"/></figure>}
+        </div>
+      </>}
+      {quality.inference_input && <p>Model input: {quality.inference_input} image.</p>}
+      {quality.pipeline_version && quality.quality_duration_ms !== undefined &&
+        <p className="muted">Quality pipeline {quality.pipeline_version} · {quality.quality_duration_ms} ms</p>}
+    </section>}
+    <details className="disclosure" open={enhancement ? true : undefined}><summary>{enhancement ? 'Before and after quality metrics' : 'Quality check details'}</summary><p>{quality.method}</p>
+      {quality.width && <p>{quality.width} × {quality.height} pixels</p>}
+      {enhancement ? <Table headers={['Metric', 'Before', 'After']}>
+        {Object.keys(metricNames).map(key => <tr key={key}><td>{metricNames[key]}</td>
+          <td>{metricValue(enhancement.before.metrics?.[key])}</td><td>{metricValue(enhancement.after.metrics?.[key])}</td>
+        </tr>)}
+      </Table> : metrics && Object.keys(metrics).length > 0 && <dl className="definitions">
+        {Object.entries(metrics).map(([key, value]) => <div className="quality-metric" key={key}>
+          <dt>{metricNames[key] ?? key}</dt><dd>{metricValue(value)}</dd>
+        </div>)}
+      </dl>}
+    </details>
+  </>;
+}
+
+export function AnalysisViewer({ run, showGradCam = true }: { run: Screening; showGradCam?: boolean }) {
   const { heatmap, lesions } = run.prediction;
   const [tab, setTab] = useState<'image' | 'heatmap' | 'lesions'>(heatmap ? 'heatmap' : 'image');
   const [overlay, setOverlay] = useState(true);
   const [opacity, setOpacity] = useState(60);
   const originalAlt = run.demo ? 'Illustrative fundus sample' : 'Original uploaded fundus image';
+  const overlayBase = run.quality.inference_input === 'enhanced' ? run.quality.enhanced_image_url : run.image_url;
   const tabs = [{ key: 'image', title: 'Original image' }, { key: 'heatmap', title: 'Grad-CAM' }, { key: 'lesions', title: 'Lesion analysis' }] as const;
   return <section className="card analysis-viewer">
     <h2>{showGradCam ? 'Grad-CAM & image review' : 'Image review'}</h2>
@@ -213,15 +323,15 @@ function AnalysisViewer({ run, showGradCam = true }: { run: Screening; showGradC
         {run.image_url && <figure><figcaption>Original fundus image</figcaption>
           <div className="viewer-layer"><img className="viewer-image" src={run.image_url} alt={originalAlt}/></div>
         </figure>}
-        <figure><figcaption>{overlay && run.image_url ? 'Grad-CAM overlay' : 'Grad-CAM heatmap'}</figcaption>
+        <figure><figcaption>{overlay && overlayBase ? 'Grad-CAM overlay' : 'Grad-CAM heatmap'}</figcaption>
           <div className="viewer-layer">
-            {overlay && run.image_url ? <><img className="viewer-image" src={run.image_url} alt=""/>
-              <img className="viewer-overlay" src={heatmap.overlay_url} style={{ opacity: opacity / 100 }} alt="Grad-CAM overlay on the original fundus image"/></> :
+            {overlay && overlayBase ? <><img className="viewer-image" src={overlayBase} alt=""/>
+              <img className="viewer-overlay" src={heatmap.overlay_url} style={{ opacity: opacity / 100 }} alt="Grad-CAM overlay on the model input image"/></> :
               <img className="viewer-image" src={heatmap.image_url} alt="Grad-CAM heatmap"/>}
           </div>
         </figure>
       </div>
-      {run.image_url && <div className="analysis-controls">
+      {overlayBase && <div className="analysis-controls">
         <label className="check"><input type="checkbox" checked={overlay} onChange={event => setOverlay(event.target.checked)}/> Show overlay</label>
         {overlay && <label>Opacity ({opacity}%) <input type="range" min={0} max={100} value={opacity} onChange={event => setOpacity(Number(event.target.value))}/></label>}
       </div>}
@@ -237,31 +347,33 @@ function Assessment({ run, mode, onRetry }: { run: Screening; mode: 'overview' |
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState('');
   const [query, setQuery] = useSearchParams();
-  const isDino = !run.demo && query.get('model') === 'dinov2';
-  const missingDino = isDino && !run.prediction.dinov2;
-  const suffix = isDino ? '?model=dinov2' : '';
+  const requested = query.get('model');
+  const model = !run.demo && run.processing_status !== 'rejected' && (requested === 'dinov2' || requested === 'efficientnet_b1') ? requested : 'cnn';
+  const modelName = { cnn: 'CNN', dinov2: 'DINOv2', efficientnet_b1: 'EfficientNet-B1' }[model];
+  const isDino = model === 'dinov2';
+  const missingModel = model !== 'cnn' && !run.prediction[model];
+  const suffix = model === 'cnn' ? '' : '?model=' + model;
   const existingPrediction = run.prediction;
-  if (isDino) {
-    const selected = existingPrediction.dinov2;
+  if (model !== 'cnn') {
+    const selected = existingPrediction[model];
     const result = selected ?? {
       dr: { state: 'unavailable', grade: null, score: null, probabilities: null, label: 'Not assessed' },
       glaucoma: { state: 'not_assessed' }, amd: { state: 'not_assessed' },
       heatmap: null, lesions: null,
-      explanation: run.processing_status === 'rejected' ? 'The image did not pass the quality check.' : 'No DINOv2 result was saved for this screening.',
+      explanation: 'No ' + modelName + ' result was saved for this screening.' +
+        (model === 'efficientnet_b1' ? ' Run a new screening after a trained checkpoint is configured.' : ''),
     };
     const state = result.dr.state;
     run = { ...run, prediction: result, error: state === 'failed' ? result.explanation : null,
-      processing_status: run.processing_status === 'rejected' ? 'rejected' :
-        state === 'assessed' ? 'completed' : state === 'uncertain' || state === 'failed' ? state : 'model_unavailable' };
+      processing_status: state === 'assessed' ? 'completed' : state === 'uncertain' || state === 'failed' ? state : 'model_unavailable' };
   }
   const dr = run.prediction.dr;
-  const needsImage = run.processing_status === 'rejected';
   const failed = run.processing_status === 'failed';
   const assessmentDetails = <dl className="definitions">
-    {mode === 'report' && <><dt>Screening ID</dt><dd>{run.id}</dd></>}
-    <dt>Diseases assessed</dt><dd>{dr.state === 'assessed' ? 'Diabetic retinopathy' : 'None'}</dd>
+    {mode !== 'analysis' && <><dt>Screening ID</dt><dd>{run.id}</dd></>}
+    <dt>Diseases assessed</dt><dd>{run.demo ? 'Illustrative DR sample' : dr.state === 'assessed' ? 'Diabetic retinopathy' : 'None'}</dd>
     <dt>Glaucoma</dt><dd>{run.prediction.glaucoma.state === 'not_assessed' ? 'Not assessed' : run.prediction.glaucoma.state}</dd>
-    <dt>AMD</dt><dd>{run.prediction.amd.state === 'not_assessed' ? 'Not assessed' : run.prediction.amd.state}</dd>
+    <dt>Age-related macular degeneration</dt><dd>{run.prediction.amd.state === 'not_assessed' ? 'Not assessed' : run.prediction.amd.state}</dd>
   </dl>;
 
   async function retry() {
@@ -272,27 +384,41 @@ function Assessment({ run, mode, onRetry }: { run: Screening; mode: 'overview' |
     finally { setRetrying(false); }
   }
 
+  if (run.processing_status === 'rejected') return <div className={'assessment assessment-' + mode}>
+    <Link className="assessment-back" to="/reports">‹ Reports & history</Link>
+    <PageTitle title="Image not suitable" description={shortId(run.id) + ' · ' + labels[run.eye] + ' · ' + date(run.created_at)}
+      action={<Link className="button" to="/upload">Upload another image</Link>}/>
+    {mode === 'overview' && <ScreeningSteps current="Quality check"/>}
+    <section className="card quality-card">
+      <h2>Image quality</h2>
+      <QualitySummary run={run}/>
+      <p>This image did not pass the quality check. Upload a clearer fundus photograph to start another screening.</p>
+      {mode === 'report' ? <a className="button secondary" href={'/api/screenings/' + run.id + '/report'}>Download PDF</a> :
+        <Link to={'/reports/' + run.id}>Preview quality report</Link>}
+    </section>
+  </div>;
+
   return <div className={'assessment assessment-' + mode}>
     <Link className="assessment-back" to={mode === 'analysis' ? '/results/' + run.id + suffix : '/reports'}>{mode === 'analysis' ? '‹ Screening overview' : '‹ Reports & history'}</Link>
-    <PageTitle title={mode === 'overview' ? needsImage ? 'This image cannot be screened' : 'Screening overview' : mode === 'analysis' ? 'Detailed analysis' : 'Report preview'}
+    <PageTitle title={mode === 'overview' ? 'Screening overview' : mode === 'analysis' ? 'Detailed analysis' : 'Report preview'}
       description={shortId(run.id) + ' · ' + labels[run.eye] + ' · ' + date(run.created_at)}
-      action={mode === 'report' ? !missingDino && <a className="button" href={'/api/screenings/' + run.id + '/report' + suffix}>Download PDF</a> :
-        needsImage ? <Link className="button" to="/upload">Upload another image</Link> :
-        failed && !isDino ? <button className="button" disabled={retrying} onClick={retry}>{retrying ? 'Retrying…' : 'Retry processing'}</button> : undefined}/>
-    {mode === 'overview' && <ScreeningSteps current={needsImage ? 'Quality check' : 'Result'}/>}
+      action={mode === 'report' ? !missingModel && <a className="button" href={'/api/screenings/' + run.id + '/report' + suffix}>Download PDF</a> :
+        failed && model === 'cnn' ? <button className="button" disabled={retrying} onClick={retry}>{retrying ? 'Retrying…' : 'Retry processing'}</button> : undefined}/>
+    {mode === 'overview' && <ScreeningSteps current="Result"/>}
     <nav className="assessment-nav" aria-label="Assessment views">
       <Link aria-current={mode === 'overview' ? 'page' : undefined} to={'/results/' + run.id + suffix}>Overview</Link>
       <Link aria-current={mode === 'analysis' ? 'page' : undefined} to={'/analysis/' + run.id + suffix}>Detailed analysis</Link>
       <Link aria-current={mode === 'report' ? 'page' : undefined} to={'/reports/' + run.id + suffix}>{mode === 'report' ? 'Report' : 'Preview report'}</Link>
     </nav>
     {!run.demo && <div className="tabs" role="group" aria-label="Screening model">
-      <button type="button" aria-pressed={!isDino} onClick={() => setQuery({})}>CNN Result</button>
+      <button type="button" aria-pressed={model === 'cnn'} onClick={() => setQuery({})}>CNN Result</button>
       <button type="button" aria-pressed={isDino} onClick={() => setQuery({ model: 'dinov2' })}>DINOv2 Result</button>
+      <button type="button" aria-pressed={model === 'efficientnet_b1'} onClick={() => setQuery({ model: 'efficientnet_b1' })}>EfficientNet-B1 Result</button>
     </div>}
     {run.demo && <Notice tone="warning">DEMO — NOT A CLINICAL REPORT. This is a sample result.</Notice>}
     {failed && <Notice tone="error">{retryError || run.error || 'Processing failed.'}</Notice>}
-    <div className={'assessment-grid' + (mode === 'analysis' ? ' analysis-summary' : mode === 'overview' && run.image_url && !needsImage ? ' with-preview' : '')}>
-      {mode === 'overview' && run.image_url && !needsImage && <figure className="card screening-preview result-preview">
+    <div className={'assessment-grid' + (mode === 'analysis' ? ' analysis-summary' : mode === 'overview' && run.image_url ? ' with-preview' : '')}>
+      {mode === 'overview' && run.image_url && <figure className="card screening-preview result-preview">
         <img src={run.image_url} alt={run.demo ? 'Illustrative fundus sample' : 'Uploaded fundus image'}/>
         <figcaption>{run.demo ? 'Illustrative fundus sample' : labels[run.eye] + ' · Uploaded image'}</figcaption>
       </figure>}
@@ -302,7 +428,7 @@ function Assessment({ run, mode, onRetry }: { run: Screening; mode: 'overview' |
           <Grade run={run}/>
           <p>{run.prediction.explanation}</p>
           {dr.score !== null && <div className="result-score"><strong>{percent(dr.score)}</strong><span>{run.demo ? 'Illustrative score' : 'Model score'}</span></div>}
-          {mode === 'report' ? assessmentDetails : <details className="disclosure"><summary>Conditions assessed</summary>{assessmentDetails}</details>}
+          {mode === 'analysis' ? <details className="disclosure"><summary>Conditions assessed</summary>{assessmentDetails}</details> : assessmentDetails}
         </div>
       </section>
       {mode === 'analysis' ? <section className="card"><h2>Class probabilities</h2>
@@ -311,8 +437,18 @@ function Assessment({ run, mode, onRetry }: { run: Screening; mode: 'overview' |
             <meter min="0" max="1" value={value} aria-label={grades[grade]}/></li>)}</ul> : <p>No model scores are available for this case.</p>}
       </section> : <section className="card quality-card"><h2>Image quality</h2><QualitySummary run={run}/></section>}
     </div>
+    {mode === 'report' && <section className="card block">
+      <h2>Grad-CAM heatmap</h2>
+      {run.prediction.heatmap ? <figure className="report-heatmap">
+        <img className="viewer-image" src={run.prediction.heatmap.image_url} alt={modelName + ' Grad-CAM heatmap included in the PDF'}/>
+        <figcaption className="legend"><span/> Lower to higher relative influence on the {modelName} result</figcaption>
+      </figure> : isDino && existingPrediction.heatmap ? <>
+        <p>The heatmap is available in the CNN report for this screening.</p>
+        <a className="button secondary" href={'/api/screenings/' + run.id + '/report'}>Download CNN PDF with heatmap</a>
+      </> : <p>{run.demo ? 'The illustrative case has no generated heatmap.' : 'This screening has no saved ' + modelName + ' heatmap.'}</p>}
+    </section>}
     {mode === 'analysis' && <>
-      <AnalysisViewer key={isDino ? 'dinov2' : 'cnn'} run={run} showGradCam={!isDino}/>
+      <AnalysisViewer key={model} run={run} showGradCam={!isDino}/>
       <section className="card block technical-explanation"><h2>Technical explanation</h2>
         <p>{isDino ? 'DINOv2 ViT-S/14 extracts image features. A separate linear classifier assigns a score to each DR grade.' : run.prediction.heatmap ? 'Grad-CAM uses gradients from the selected class to map which regions contributed to that score.' : 'A Grad-CAM visualization is shown when the screening produces an explanation artifact.'}</p>
         {dr.probabilities && <p>Class probabilities are uncalibrated model scores.</p>}
@@ -351,6 +487,17 @@ export function Profile({ account, onAccount }: { account: Account; onAccount: (
   const [feedback, setFeedback] = useState('');
   const [feedbackStatus, setFeedbackStatus] = useState<ReactNode>();
   const [sending, setSending] = useState(false);
+  const [hideDetails, setHideDetails] = useState(() => dashboardDetailsHidden(account.id));
+  const [privacyError, setPrivacyError] = useState('');
+  function savePrivacy(hidden: boolean) {
+    try {
+      localStorage.setItem(dashboardPrivacyKey(account.id), String(hidden));
+      setHideDetails(hidden);
+      setPrivacyError('');
+    } catch {
+      setPrivacyError('This browser could not save your display preference.');
+    }
+  }
   async function save(event: FormEvent) {
     event.preventDefault();
     setBusy(true); setMessage(''); setError('');
@@ -380,5 +527,10 @@ export function Profile({ account, onAccount }: { account: Account; onAccount: (
         <button className="button" disabled={sending}>{sending ? 'Sending…' : 'Submit feedback'}</button>
       </form>
     </div>
+    <section className="card block"><h2>Screening privacy</h2>
+      <p>Your originals and reports are available to you and the technical administrator. You grant permission separately for each image you upload. Use de-identified images for this prototype.</p>
+      <label className="check"><input type="checkbox" checked={hideDetails} onChange={event => savePrivacy(event.target.checked)}/> Hide screening activity on my dashboard in this browser</label>
+      {privacyError && <Notice tone="error">{privacyError}</Notice>}
+    </section>
   </>;
 }

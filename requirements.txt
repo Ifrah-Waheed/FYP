@@ -2,6 +2,7 @@ fastapi>=0.115,<1
 uvicorn>=0.34,<1
 sqlalchemy>=2.0,<3
 pillow>=11,<13
+opencv-python-headless>=4.10,<6
 python-multipart>=0.0.20,<1
 python-dotenv>=1,<2
 reportlab>=4,<5

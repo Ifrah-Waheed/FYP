@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
-from .config import COOKIE
+from .config import ADMIN_EMAIL, COOKIE
 from .db import Token, User, database
 
 Db = Annotated[Session, Depends(database)]
@@ -37,13 +37,17 @@ def issue(db: Session, user: User, kind: str, lifetime: int):
     return raw
 
 
+def is_technical_admin(user: User):
+    return user.role == "admin" and (not ADMIN_EMAIL or user.email == ADMIN_EMAIL)
+
+
 def current_user(request: Request, db: Db):
     raw = request.cookies.get(COOKIE)
     token = db.get(Token, token_hash(raw)) if raw else None
     if not token or token.kind != "session" or token.expires <= time.time():
         raise HTTPException(401, "Please sign in.")
     user = db.get(User, token.user_id)
-    if not user or not user.active:
+    if not user or not user.active or (user.role == "admin" and not is_technical_admin(user)):
         raise HTTPException(401, "Please sign in.")
     return user
 
@@ -58,7 +62,7 @@ def regular_user(user: Account):
 
 
 def technical_admin(user: Account):
-    if user.role != "admin":
+    if not is_technical_admin(user):
         raise HTTPException(403, "Administrator access is required.")
     return user
 

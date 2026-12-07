@@ -34,6 +34,8 @@ def embeddings(backbone, batch):
 
 
 class DinoInference:
+    version = ARCHITECTURE
+
     def __init__(self, checkpoint, minimum_score):
         payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if (payload.get("architecture"), payload.get("image_size"), payload.get("grades")) != (

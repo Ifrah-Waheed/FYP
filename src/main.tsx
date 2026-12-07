@@ -10,11 +10,11 @@ import { api, ApiError, errorMessage, type Account, type Config } from './api';
 import { Brand, Loading, Notice, PageTitle } from './ui';
 import { AuthPage, Landing } from './public';
 import { Dashboard, History, Profile, ResultRoute, Upload } from './user';
-import { AccountDetail, AdminDashboard, FeedbackManagement, ModelComparison, ScreeningDetail, ScreeningManagement, SystemSettings, UserManagement } from './admin';
+import { AccountDetail, AdminDashboard, AuditLog, FeedbackManagement, ModelComparison, ScreeningDetail, ScreeningManagement, SystemSettings, UserManagement } from './admin';
 
 const memberLinks = [['/dashboard', 'Dashboard'], ['/upload', 'Upload & quality check'], ['/reports', 'Reports & history'], ['/profile', 'Profile & settings']];
-const adminLinks = [['/admin', 'Admin dashboard'], ['/admin/users', 'User management'], ['/admin/roles', 'Role management'], ['/admin/screenings', 'Screening management'],
-  ['/admin/models', 'Model comparison'], ['/admin/feedback', 'Feedback management'], ['/admin/settings', 'System settings']];
+const adminLinks = [['/admin', 'Admin dashboard'], ['/admin/users', 'User management'], ['/admin/screenings', 'Screening management'],
+  ['/admin/models', 'Model comparison'], ['/admin/feedback', 'Feedback management'], ['/admin/audit', 'Audit logs'], ['/admin/settings', 'System settings']];
 
 function Layout({ account, config, onLogout }: { account: Account; config?: Config; onLogout: () => void }) {
   const [menu, setMenu] = useState(false);
@@ -77,7 +77,7 @@ function App() {
 
   function gate(role: Account['role']) {
     if (account === undefined) return <main className="container section"><Loading/></main>;
-    if (!account) return <Navigate to="/login" replace/>;
+    if (!account) return <Navigate to={role === 'admin' ? '/login?next=admin' : '/login?next=user'} replace/>;
     if (account.role !== role) return <Navigate to={account.role === 'admin' ? '/admin' : '/dashboard'} replace/>;
     return <Layout account={account} config={config} onLogout={() => setAccount(null)}/>;
   }
@@ -86,6 +86,7 @@ function App() {
     {error && <Notice tone="error">{error} <button type="button" className="text-button" onClick={() => window.location.reload()}>Reload</button></Notice>}
     <Routes>
       <Route path="/" element={<Landing account={account} demo={config?.demo}/>}/>
+      <Route path="/about" element={<Navigate to={'/' + location.hash} replace/>}/>
       <Route path="/register" element={<AuthPage key="register" mode="register" demo={config?.demo} onAccount={setAccount}/>}/>
       <Route path="/login" element={<AuthPage key="login" mode="login" demo={config?.demo} onAccount={setAccount}/>}/>
       <Route path="/forgot-password" element={<AuthPage key="forgot" mode="forgot" demo={config?.demo} onAccount={setAccount}/>}/>
@@ -102,12 +103,13 @@ function App() {
       <Route path="/admin" element={gate('admin')}>
         <Route index element={<AdminDashboard/>}/>
         <Route path="users" element={<UserManagement/>}/>
-        <Route path="roles" element={<UserManagement key="roles" roles/>}/>
+        <Route path="roles" element={<Navigate to="/admin/users" replace/>}/>
         <Route path="users/:id" element={account && <AccountDetail viewer={account}/>}/>
         <Route path="screenings/:id" element={<ScreeningDetail/>}/>
         <Route path="screenings" element={<ScreeningManagement/>}/>
         <Route path="models" element={<ModelComparison/>}/>
         <Route path="feedback" element={<FeedbackManagement/>}/>
+        <Route path="audit" element={<AuditLog/>}/>
         <Route path="settings" element={<SystemSettings onConfig={setConfig}/>}/>
       </Route>
       <Route path="*" element={<main className="container section"><PageTitle title="Page not found"/><Link to="/">Return home</Link></main>}/>
