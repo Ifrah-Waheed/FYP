@@ -1,0 +1,22 @@
+# Windows paths for the combined retraining workflow.
+# Keep both datasets in place and stream archive members by path.
+[datasets]
+aptos_root = 'D:\Datasets\APTOS2019'
+aptos_archive = 'train.zip'
+aptos_labels = 'train.csv'
+original_archive = 'C:\Users\IFRAH WAHEED\Desktop\archive.zip'
+
+[storage]
+cache = 'E:\RetinaCare_Training\cache'
+features = 'E:\RetinaCare_Training\feature_cache'
+checkpoints = 'E:\RetinaCare_Training\checkpoints'
+results = 'E:\RetinaCare_Training\results'
+temp = 'E:\RetinaCare_Training\temp'
+
+[training]
+cpu_threads = 2
+cnn_batch_size = 4
+dinov2_batch_size = 2
+workers = 0
+cnn_checkpoint = 'dr-cnn-aptos-v2.pt'
+dinov2_checkpoint = 'dr-dinov2-aptos-v2.pt'
