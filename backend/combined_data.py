@@ -50,7 +50,7 @@ def fingerprint(raw):
     with Image.open(io.BytesIO(raw)) as image:
         image.load()
         oriented = ImageOps.exif_transpose(image)
-        miniature = list(oriented.convert("L").resize((9, 8), Image.Resampling.LANCZOS).getdata())
+        miniature = oriented.convert("L").resize((9, 8), Image.Resampling.LANCZOS).tobytes()
         bits = 0
         for y in range(8):
             for x in range(8):
@@ -92,9 +92,7 @@ def group_samples(samples, distance=4):
     return groups.values()
 
 
-def prepare(original_path, aptos_path, labels, output, patient_csv=None):
-    from tqdm.auto import tqdm
-
+def prepare(original_path, aptos_path, labels, output, patient_csv=None, *, show_progress=True):
     output.mkdir(parents=True, exist_ok=True)
     patients = {}
     if patient_csv:
@@ -112,7 +110,21 @@ def prepare(original_path, aptos_path, labels, output, patient_csv=None):
         rows = list(annotations(original, aptos, labels))
         repeated = Counter((source, path) for source, path, _, _ in rows)
         members = {source: Counter(archive.namelist()) for source, archive in archives.items()}
-        for source, path, grade, split in tqdm(rows, desc="Auditing retinal images"):
+        image_members = {
+            source: {name for name in entries if PurePosixPath(name).suffix.lower() in
+                     {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
+                     and (source == "aptos" or name.startswith("Diabetic Retinopathy/"))}
+            for source, entries in members.items()
+        }
+        labelled = {source: {path for row_source, path, _, _ in rows if row_source == source}
+                    for source in archives}
+        for source, entries in image_members.items():
+            rejected.extend(dict(source=source, image_path=path, reason="Image has no matching label")
+                            for path in sorted(entries - labelled[source]))
+        if show_progress:
+            from tqdm.auto import tqdm
+            rows = tqdm(rows, desc="Auditing retinal images")
+        for source, path, grade, split in rows:
             counts[source] += 1
             try:
                 if repeated[source, path] != 1 or members[source][path] > 1:
@@ -170,12 +182,16 @@ def prepare(original_path, aptos_path, labels, output, patient_csv=None):
         writer.writeheader()
         writer.writerows(asdict(row) for row in sorted(final, key=lambda row: (row.source, row.image_path)))
     distribution = Counter((row.source, row.split, row.grade) for row in final)
+    before = Counter((row.source, row.grade) for row in samples)
     report = {
         "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
         "seed": 42, "perceptual_hamming_distance": 4, "annotation_counts": dict(counts),
+        "archive_image_counts": {source: len(entries) for source, entries in image_members.items()},
         "valid_before_deduplication": len(samples), "final_images": len(final),
         "images_with_patient_ids": sum(bool(row.patient_id) for row in samples),
         "format_counts": dict(Counter(row.format for row in samples)),
+        "valid_input_distribution": [{"source": source, "grade": grade, "count": count}
+                                     for (source, grade), count in sorted(before.items())],
         "split_distribution": [{"source": source, "split": split, "grade": grade, "count": count}
                                for (source, split, grade), count in sorted(distribution.items())],
         "rejected": rejected, "duplicate_groups": duplicates,
